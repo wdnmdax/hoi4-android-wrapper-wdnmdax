@@ -1,0 +1,12 @@
+{
+  "archive_bytes": 3259007226,
+  "uncompressed_bytes": 6956783233,
+  "files": 46065,
+  "source": "Hearts of Iron IV(1.20.2).zip minus dlc/",
+  "chunks": [
+    "hoi4_base_00.part",
+    "hoi4_base_01.part",
+    "hoi4_base_02.part",
+    "hoi4_base_03.part"
+  ]
+}

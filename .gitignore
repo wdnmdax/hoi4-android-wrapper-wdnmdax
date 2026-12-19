@@ -1,0 +1,41 @@
+# Build output / IDE state
+.gradle/
+.idea/
+build/
+app/build/
+android/.gradle/
+android/.idea/
+android/build/
+android/app/build/
+android/local.properties
+local.properties
+*.iml
+
+# Game data and packaged artifacts (never commit)
+final/
+base_chunks/
+HOI4_DLC_Pack.zip
+hoi4_base.zip
+*.apk
+*.idsig
+*.part
+dlc/
+integrated_dlc/
+
+# Mods, saves and diagnostics
+mods/
+*.hoi4
+logs/
+*.log
+
+# Signing / secrets
+*.jks
+*.keystore
+keystore.properties
+*.pem
+*.key
+
+# Personal files
+*.zip
+.DS_Store
+Thumbs.db
