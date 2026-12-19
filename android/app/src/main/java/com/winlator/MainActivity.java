@@ -10,6 +10,7 @@ import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.MenuItem;
+import android.widget.Toast;
 
 import androidx.annotation.IntRange;
 import androidx.annotation.NonNull;
@@ -98,6 +99,7 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
     protected void onResume() {
         super.onResume();
         refreshHoi4LauncherAsset();
+        recoverHoi4ModImport();
     }
 
     private void refreshHoi4LauncherAsset() {
@@ -106,6 +108,26 @@ public class MainActivity extends AppCompatActivity implements NavigationView.On
         if (Hoi4LauncherUpdater.refresh(this, container)) {
             Hoi4LogExporter.event(this, "launcher asset refreshed (main)");
         }
+    }
+
+    private void recoverHoi4ModImport() {
+        final Container container = findHoi4Container();
+        if (container == null) return;
+        final Context appContext = getApplicationContext();
+        new Thread(() -> {
+            final Hoi4ModImporter.RecoveryResult result = Hoi4ModImporter.recover(container);
+            if (!result.hasWork()) return;
+            Hoi4LogExporter.event(appContext, "MOD import recovery rolledBack="
+                    + result.rolledBack + " cleaned=" + result.cleaned
+                    + " failed=" + result.failed);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                String message = result.messageForUser();
+                if (message != null) {
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "Hoi4ModRecovery").start();
     }
 
     @Override

@@ -825,18 +825,22 @@ public class Hoi4SetupActivity extends AppCompatActivity {
         final String name = displayName(uri);
         Hoi4LogExporter.event(this, "MOD import start: " + name);
         setBusy(true);
-        statusText.setText("正在导入 MOD：" + name + " …");
+        statusText.setText("正在读取 MOD 压缩包目录：" + name + " …");
         executor.execute(() -> {
             try {
-                int count = importModZip(uri, container);
+                Hoi4ModImporter.Result result = importModZip(uri, container);
                 uiHandler.post(() -> {
                     if (isFinishing() || isDestroyed()) return;
                     setBusy(false);
                     updateUi();
-                    statusText.setText("MOD 已导入：" + name + "\n在 mod 目录发现 " + count
-                            + " 个 .mod 文件。请启动 MOD 管理器，在列表中勾选启用。");
+                    statusText.setText("MOD 已导入：" + name
+                            + "\n共解压 " + result.files + " 个文件，"
+                            + formatBytes(result.bytes) + "；发现 " + result.modCount
+                            + " 个 .mod 文件。\n请启动 MOD 管理器，在列表中勾选启用。");
                     Toast.makeText(Hoi4SetupActivity.this, "MOD 导入完成", Toast.LENGTH_SHORT).show();
-                    Hoi4LogExporter.event(Hoi4SetupActivity.this, "MOD import done count=" + count);
+                    Hoi4LogExporter.event(Hoi4SetupActivity.this,
+                            "MOD import done files=" + result.files
+                                    + " mods=" + result.modCount + " bytes=" + result.bytes);
                 });
             }
             catch (Throwable e) {
@@ -1193,16 +1197,35 @@ public class Hoi4SetupActivity extends AppCompatActivity {
             totals.bytes = embeddedBaseBytes;
             return totals;
         }
+        if (gameZipFile != null) return readZipTotals(gameZipFile);
+        if (gameZipUri != null) return readZipTotals(gameZipUri);
+        return null;
+    }
+
+    private ZipTotals readZipTotals(Uri uri) {
         ParcelFileDescriptor pfd = null;
         try {
-            File file = gameZipFile;
-            if (file == null && gameZipUri != null) {
-                pfd = getContentResolver().openFileDescriptor(gameZipUri, "r");
-                if (pfd == null) return null;
-                file = new File("/proc/self/fd/" + pfd.getFd());
+            pfd = getContentResolver().openFileDescriptor(uri, "r");
+            if (pfd == null) return null;
+            return readZipTotals(new File("/proc/self/fd/" + pfd.getFd()));
+        }
+        catch (Throwable e) {
+            Log.w(TAG, "Unable to read zip totals from uri", e);
+            return null;
+        }
+        finally {
+            if (pfd != null) {
+                try {
+                    pfd.close();
+                }
+                catch (IOException ignored) {
+                }
             }
-            if (file == null) return null;
+        }
+    }
 
+    private ZipTotals readZipTotals(File file) {
+        try {
             ZipTotals totals = new ZipTotals();
             try (ZipFile zip = new ZipFile(file)) {
                 Enumeration<? extends ZipEntry> entries = zip.entries();
@@ -1219,15 +1242,6 @@ public class Hoi4SetupActivity extends AppCompatActivity {
         catch (Throwable e) {
             Log.w(TAG, "Unable to read zip totals", e);
             return null;
-        }
-        finally {
-            if (pfd != null) {
-                try {
-                    pfd.close();
-                }
-                catch (IOException ignored) {
-                }
-            }
         }
     }
 
@@ -1347,117 +1361,28 @@ public class Hoi4SetupActivity extends AppCompatActivity {
                         done * 100.0 / total, formatBytes(done), formatBytes(total)));
             }
             else {
-                progressText.setText("准备中…");
+                progressBar.setIndeterminate(true);
+                progressText.setText("已处理 " + formatBytes(done));
             }
         });
     }
 
-    private int importModZip(Uri uri, Container targetContainer) throws IOException {
-        File userDir = targetContainer.getUserDir();
-        File modDir = new File(userDir, "Documents/Paradox Interactive/Hearts of Iron IV/mod");
-        if (!modDir.isDirectory() && !modDir.mkdirs()) throw new IOException("无法创建 MOD 目录");
-
-        ContentResolver resolver = getContentResolver();
-        byte[] buffer = new byte[1 << 20];
-        int files = 0;
-        try (InputStream raw = resolver.openInputStream(uri)) {
-            if (raw == null) throw new IOException("无法打开 MOD 压缩包");
-            try (ZipInputStream zis = new ZipInputStream(new BufferedInputStream(raw, 1 << 20))) {
-                ZipEntry entry;
-                while ((entry = zis.getNextEntry()) != null) {
-                    if (cancelRequested) throw new IOException("导入已取消");
-                    String name = entry.getName();
-                    if (name != null) name = name.replace('\\', '/');
-                    while (name != null && name.startsWith("/")) name = name.substring(1);
-                    if (name == null || name.isEmpty()) {
-                        zis.closeEntry();
-                        continue;
-                    }
-                    if (name.startsWith("__MACOSX/")) {
-                        zis.closeEntry();
-                        continue;
-                    }
-
-                    File outFile = new File(modDir, name);
-                    String canonicalRoot = modDir.getCanonicalPath();
-                    String canonicalOut = outFile.getCanonicalPath();
-                    if (!canonicalOut.equals(canonicalRoot)
-                            && !canonicalOut.startsWith(canonicalRoot + File.separator)) {
-                        throw new IOException("MOD 压缩包包含非法路径：" + name);
-                    }
-
-                    if (entry.isDirectory() || name.endsWith("/")) {
-                        if (!outFile.isDirectory() && !outFile.mkdirs()) throw new IOException("无法创建目录：" + name);
-                    }
-                    else {
-                        File parent = outFile.getParentFile();
-                        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-                            throw new IOException("无法创建目录：" + parent.getAbsolutePath());
-                        }
-                        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(outFile), 1 << 20)) {
-                            int length;
-                            while ((length = zis.read(buffer)) > 0) {
-                                out.write(buffer, 0, length);
-                                if (cancelRequested) throw new IOException("导入已取消");
-                            }
-                        }
-                        files++;
-                    }
-                    zis.closeEntry();
-                }
-            }
-        }
-        if (files == 0) throw new IOException("MOD 压缩包为空或格式不正确");
-
-        flattenSingleModFolder(modDir);
-        int count = 0;
-        File[] modFiles = modDir.listFiles();
-        if (modFiles != null) {
-            for (File file : modFiles) {
-                if (file.isFile() && file.getName().endsWith(".mod")) count++;
-            }
-        }
-        if (count == 0) throw new IOException("没有在 MOD 压缩包中找到 .mod 文件");
-        return count;
-    }
-
-    private void flattenSingleModFolder(File modDir) {
-        File[] rootMods = modDir.listFiles((dir, name) -> name.endsWith(".mod"));
-        if (rootMods != null && rootMods.length > 0) return;
-
-        File[] entries = modDir.listFiles();
-        if (entries == null) return;
-        File candidate = null;
-        int candidates = 0;
-        for (File entry : entries) {
-            if (!entry.isDirectory()) continue;
-            File[] nested = entry.listFiles((dir, name) -> name.endsWith(".mod"));
-            if (nested != null && nested.length > 0) {
-                candidate = entry;
-                candidates++;
-            }
-        }
-        if (candidates != 1 || candidate == null) return;
-
-        File[] children = candidate.listFiles();
-        if (children == null) return;
-        try {
-            for (File child : children) {
-                File destination = new File(modDir, child.getName());
-                if (destination.exists()) FileUtils.delete(destination);
-                if (!child.renameTo(destination)) throw new IOException("无法整理 MOD 目录");
-            }
-            candidate.delete();
-        }
-        catch (IOException e) {
-            Log.w(TAG, "Unable to flatten mod folder", e);
-        }
+    private Hoi4ModImporter.Result importModZip(Uri uri, Container targetContainer)
+            throws IOException {
+        return Hoi4ModImporter.importZip(getContentResolver(), uri, targetContainer,
+                () -> cancelRequested, this::postProgress);
     }
 
     private static String formatBytes(long bytes) {
         if (bytes >= (1L << 30)) {
             return String.format(Locale.US, "%.2f GB", bytes / (double)(1L << 30));
         }
-        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+        if (bytes >= (1L << 20)) {
+            return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+        }
+        if (bytes >= (1L << 10)) {
+            return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        }
+        return bytes + " B";
     }
 }

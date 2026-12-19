@@ -15,7 +15,7 @@ import zlib
 
 APK = "/root/hoi4/winlator-src/winlator-app-a030f552f452158a2db64fdb32b490fa19c0b48d/app/build/outputs/apk/release/app-release-unsigned.apk"
 CHUNK_DIR = "/root/hoi4/final/base_chunks"
-OUT = "/root/hoi4/final/HOI4-Winlator-11.3-HOI4.3-unsigned-full.apk"
+OUT = "/root/hoi4/final/HOI4-Winlator-11.3-HOI4.5-unsigned-full.apk"
 ASSET_PREFIX = "assets/hoi4_base/"
 
 

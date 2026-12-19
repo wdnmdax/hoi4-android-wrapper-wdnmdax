@@ -27,6 +27,7 @@
 #endif
 
 #define MAX_MODS 1024
+#define MAX_DLCS 512
 #define MAX_PROFILES 16
 #define PATH_CAP 2048
 #define TEXT_CAP 8192
@@ -59,6 +60,7 @@ typedef struct {
     wchar_t language[64];
     double guiScale;
     int lowMemory;
+    int ultraLow;
     int activeProfile;
     int profileCount;
     wchar_t *profileEnabled[MAX_PROFILES];
@@ -71,9 +73,15 @@ static wchar_t g_modDir[PATH_CAP];
 static wchar_t g_cfgPath[PATH_CAP];
 static wchar_t g_settingsPath[PATH_CAP];
 static wchar_t g_dlcPath[PATH_CAP];
+static wchar_t g_ultraBackupPath[PATH_CAP];
+static wchar_t g_ultraDxvkPath[PATH_CAP];
 
 static ModInfo g_mods[MAX_MODS];
 static int g_modCount = 0;
+static wchar_t g_dlcFiles[MAX_DLCS][512];
+static int g_dlcFileCount = 0;
+static int g_dlcDisabledCount = 0;
+static int g_dlcAllDisabled = 0;
 static Config g_cfg;
 static int g_configExists = 0;
 
@@ -350,6 +358,10 @@ static void init_paths(void)
     join_path(g_cfgPath, ARRAY_LEN(g_cfgPath), g_exeDir, L"launcher.ini");
     join_path(g_settingsPath, ARRAY_LEN(g_settingsPath), g_userDir, L"settings.txt");
     join_path(g_dlcPath, ARRAY_LEN(g_dlcPath), g_userDir, L"dlc_load.json");
+    join_path(g_ultraBackupPath, ARRAY_LEN(g_ultraBackupPath), g_exeDir,
+              L"settings.before-ultra.bak");
+    join_path(g_ultraDxvkPath, ARRAY_LEN(g_ultraDxvkPath), g_exeDir,
+              L"ultra45.dxvk.conf");
 }
 
 static BOOL try_game_candidate(const wchar_t *raw, wchar_t *out, size_t cap)
@@ -421,6 +433,7 @@ static void config_defaults(void)
     wcscpy(g_cfg.language, L"l_simp_chinese");
     g_cfg.guiScale = 1.5;
     g_cfg.lowMemory = 1;
+    g_cfg.ultraLow = 0;
     g_cfg.activeProfile = 0;
     g_cfg.profileCount = 1;
     config_set_profile(0, L"");
@@ -478,6 +491,8 @@ static BOOL config_load(void)
             if (d >= 0.5 && d <= 1.5) g_cfg.guiScale = d;
         } else if (_stricmp(key, "LowMemory") == 0) {
             g_cfg.lowMemory = _wtoi(wval) ? 1 : 0;
+        } else if (_stricmp(key, "UltraLow") == 0) {
+            g_cfg.ultraLow = _wtoi(wval) ? 1 : 0;
         } else if (_stricmp(key, "ActiveProfile") == 0) {
             g_cfg.activeProfile = _wtoi(wval);
         } else if (_stricmp(key, "ProfileCount") == 0) {
@@ -529,6 +544,7 @@ static BOOL config_save(void)
     sb_append(&sb, "\r\n");
     sb_printf(&sb, L"GuiScale=%.6f\r\n", g_cfg.guiScale);
     sb_printf(&sb, L"LowMemory=%d\r\n", g_cfg.lowMemory);
+    sb_printf(&sb, L"UltraLow=%d\r\n", g_cfg.ultraLow);
     sb_printf(&sb, L"ActiveProfile=%d\r\n", g_cfg.activeProfile);
     sb_printf(&sb, L"ProfileCount=%d\r\n", g_cfg.profileCount);
     for (int i = 0; i < g_cfg.profileCount; ++i) {
@@ -944,6 +960,41 @@ static const LowMemorySetting *low_memory_setting_for(const char *line)
     return NULL;
 }
 
+/* The ultra-low profile keeps the resolution, GUI scale and texture quality
+ * unchanged.  Every map drawing option except rivers and weather is disabled. */
+static const LowMemorySetting g_ultraLowSettings[] = {
+    { "draw_terrain", "no" },
+    { "draw_water", "no" },
+    { "draw_borders", "no" },
+    { "draw_trees", "no" },
+    { "draw_rivers", "yes" },
+    { "draw_postfx", "no" },
+    { "draw_sky", "no" },
+    { "draw_bloom", "no" },
+    { "draw_tooltips", "no" },
+    { "draw_hires_terrain", "no" },
+    { "draw_citysprawl", "no" },
+    { "draw_shadows", "no" },
+    { "draw_weather_effects", "yes" },
+    { "draw_water_reflections", "no" },
+    { "draw_units", "no" },
+    { "draw_buildings", "no" },
+    { "high_gfx_shaders", "no" },
+    { "draw_map_full_res", "no" },
+    { "shadows", "no" },
+    { "disable_3d_model_viewer", "yes" },
+};
+
+static const LowMemorySetting *ultra_low_setting_for(const char *line)
+{
+    for (size_t i = 0; i < ARRAY_LEN(g_ultraLowSettings); ++i) {
+        const LowMemorySetting *s = &g_ultraLowSettings[i];
+        size_t n = strlen(s->key);
+        if (_strnicmp(line, s->key, n) == 0 && line[n] == '=') return s;
+    }
+    return NULL;
+}
+
 static BOOL write_game_settings(void)
 {
     DWORD len = 0;
@@ -965,7 +1016,9 @@ static BOOL write_game_settings(void)
             while (ll && (line[ll - 1] == '\r' || line[ll - 1] == '\n')) line[--ll] = 0;
             char *t = line;
             while (*t == ' ' || *t == '\t') t++;
-            const LowMemorySetting *lm = g_cfg.lowMemory ? low_memory_setting_for(t) : NULL;
+            const LowMemorySetting *lm = g_cfg.ultraLow
+                    ? ultra_low_setting_for(t) : NULL;
+            if (!lm && g_cfg.lowMemory) lm = low_memory_setting_for(t);
             if (lm) {
                 sb_append(&out, "\t");
                 sb_append(&out, lm->key);
@@ -1009,11 +1062,12 @@ static BOOL write_game_settings(void)
     return ok;
 }
 
-static BOOL write_dlc_load(void)
+static BOOL write_dlc_load_with_disabled(const char *disabledOverride)
 {
     DWORD len = 0;
     char *existing = read_file_bytes(g_dlcPath, &len, 16 * 1024 * 1024);
-    char *disabled = existing ? extract_json_array(existing, "disabled_dlcs") : NULL;
+    char *disabled = disabledOverride ? str_dup(disabledOverride)
+            : (existing ? extract_json_array(existing, "disabled_dlcs") : NULL);
     free(existing);
 
     SB out = {0};
@@ -1039,6 +1093,128 @@ static BOOL write_dlc_load(void)
     return ok;
 }
 
+static BOOL write_dlc_load(void)
+{
+    return write_dlc_load_with_disabled(NULL);
+}
+
+static BOOL ends_with_dlc(const wchar_t *name)
+{
+    size_t n = wcslen(name);
+    return n > 4 && _wcsicmp(name + n - 4, L".dlc") == 0;
+}
+
+static void dlc_add_relative(const wchar_t *relative)
+{
+    if (g_dlcFileCount >= MAX_DLCS) return;
+    wcsncpy(g_dlcFiles[g_dlcFileCount], relative,
+            ARRAY_LEN(g_dlcFiles[g_dlcFileCount]) - 1);
+    g_dlcFiles[g_dlcFileCount][ARRAY_LEN(g_dlcFiles[g_dlcFileCount]) - 1] = 0;
+    for (wchar_t *p = g_dlcFiles[g_dlcFileCount]; *p; ++p) {
+        if (*p == L'\\') *p = L'/';
+    }
+    g_dlcFileCount++;
+}
+
+static void dlc_refresh_state(void)
+{
+    g_dlcDisabledCount = 0;
+    g_dlcAllDisabled = 0;
+    if (g_dlcFileCount <= 0) return;
+
+    DWORD len = 0;
+    char *json = read_file_bytes(g_dlcPath, &len, 16 * 1024 * 1024);
+    if (!json) return;
+    char *arr = extract_json_array(json, "disabled_dlcs");
+    free(json);
+    if (!arr) return;
+
+    for (int i = 0; i < g_dlcFileCount; ++i) {
+        char *u = utf8_from_wide(g_dlcFiles[i]);
+        SB quoted = {0};
+        sb_append(&quoted, "\"");
+        sb_json_escape(&quoted, u);
+        sb_append(&quoted, "\"");
+        if (quoted.data && strstr(arr, quoted.data)) g_dlcDisabledCount++;
+        sb_free(&quoted);
+        free(u);
+    }
+    free(arr);
+    g_dlcAllDisabled = g_dlcDisabledCount == g_dlcFileCount;
+}
+
+static void dlc_scan(void)
+{
+    g_dlcFileCount = 0;
+    g_dlcDisabledCount = 0;
+    g_dlcAllDisabled = 0;
+    if (!game_dir_valid(g_cfg.gameDir)) return;
+
+    wchar_t dlcDir[PATH_CAP];
+    join_path(dlcDir, ARRAY_LEN(dlcDir), g_cfg.gameDir, L"dlc");
+
+    WIN32_FIND_DATAW fd;
+    wchar_t pattern[PATH_CAP];
+    _snwprintf(pattern, ARRAY_LEN(pattern), L"%ls\\*", dlcDir);
+    pattern[ARRAY_LEN(pattern) - 1] = 0;
+    HANDLE h = FindFirstFileW(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (wcscmp(fd.cFileName, L".") == 0
+                || wcscmp(fd.cFileName, L"..") == 0) continue;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                wchar_t subpattern[PATH_CAP];
+                _snwprintf(subpattern, ARRAY_LEN(subpattern), L"%ls\\%ls\\*.dlc",
+                           dlcDir, fd.cFileName);
+                subpattern[ARRAY_LEN(subpattern) - 1] = 0;
+                WIN32_FIND_DATAW dfd;
+                HANDLE dh = FindFirstFileW(subpattern, &dfd);
+                if (dh != INVALID_HANDLE_VALUE) {
+                    do {
+                        if (dfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                        wchar_t rel[512];
+                        _snwprintf(rel, ARRAY_LEN(rel), L"dlc\\%ls\\%ls",
+                                   fd.cFileName, dfd.cFileName);
+                        rel[ARRAY_LEN(rel) - 1] = 0;
+                        dlc_add_relative(rel);
+                    } while (FindNextFileW(dh, &dfd));
+                    FindClose(dh);
+                }
+            } else if (ends_with_dlc(fd.cFileName)) {
+                wchar_t rel[512];
+                _snwprintf(rel, ARRAY_LEN(rel), L"dlc\\%ls", fd.cFileName);
+                rel[ARRAY_LEN(rel) - 1] = 0;
+                dlc_add_relative(rel);
+            }
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    dlc_refresh_state();
+}
+
+static void toggle_all_dlc(void)
+{
+    if (g_dlcFileCount <= 0) return;
+    if (g_dlcAllDisabled) {
+        write_dlc_load_with_disabled("[]");
+    } else {
+        SB disabled = {0};
+        sb_append(&disabled, "[");
+        for (int i = 0; i < g_dlcFileCount; ++i) {
+            if (i) sb_append(&disabled, ", ");
+            char *u = utf8_from_wide(g_dlcFiles[i]);
+            sb_append(&disabled, "\"");
+            sb_json_escape(&disabled, u);
+            sb_append(&disabled, "\"");
+            free(u);
+        }
+        sb_append(&disabled, "]");
+        write_dlc_load_with_disabled(disabled.data ? disabled.data : "[]");
+        sb_free(&disabled);
+    }
+    dlc_refresh_state();
+}
+
 static void apply_game_config(void)
 {
     write_game_settings();
@@ -1053,6 +1229,7 @@ static void apply_game_config(void)
 #define VH 720
 #define VIEW_MODS 0
 #define VIEW_SETTINGS 1
+#define VIEW_PERF 2
 
 #define C_BG              RGB(10, 16, 24)
 #define C_PANEL           RGB(18, 26, 37)
@@ -1087,7 +1264,10 @@ enum {
     HIT_SCALE_100,
     HIT_SCALE_125,
     HIT_SCALE_150,
-    HIT_LOWMEM
+    HIT_LOWMEM,
+    HIT_MORE,
+    HIT_DLC_TOGGLE,
+    HIT_ULTRA
 };
 
 typedef struct {
@@ -1107,6 +1287,9 @@ typedef struct {
     RECT lang[2];
     RECT scale[3];
     RECT lowmem;
+    RECT more;
+    RECT dlcToggle;
+    RECT ultra;
 } Layout;
 
 static Layout L;
@@ -1249,6 +1432,9 @@ static void compute_layout(void)
     L.scale[1] = VR(632, 288, 120, 50);
     L.scale[2] = VR(764, 288, 120, 50);
     L.lowmem = VR(500, 426, 250, 52);
+    L.more = VR(628, 552, 232, 52);
+    L.dlcToggle = VR(500, 198, 380, 50);
+    L.ultra = VR(500, 348, 380, 50);
     update_scroll_metrics();
 }
 
@@ -1648,6 +1834,67 @@ static void draw_settings_view(HDC dc)
     draw_text(dc, L"开启后降低纹理质量、抗锯齿、阴影、天气/反射和地图全分辨率等，以换取更低内存；下次启动生效。12GB 手机建议开启。",
               mh, g_fontSmall, C_MUTED, DT_LEFT | DT_TOP | DT_WORDBREAK);
 
+    draw_button(dc, L.more, L"性能与 DLC", g_fontButton, FALSE, FALSE,
+                g_pressedId == HIT_MORE, FALSE);
+
+    draw_button(dc, L.back, L"返回", g_fontButton, FALSE, FALSE,
+                g_pressedId == HIT_BACK, FALSE);
+    draw_button(dc, L.exitp, L"退出启动器", g_fontButton, FALSE, FALSE,
+                g_pressedId == HIT_EXIT, FALSE);
+}
+
+static void draw_perf_view(HDC dc)
+{
+    int radius = SS(18);
+    if (radius < 2) radius = 2;
+    draw_round_rect(dc, L.panel, radius, C_PANEL, C_BORDER,
+                    SS(1) < 1 ? 1 : SS(1));
+
+    RECT tr = VR(244, 106, 500, 46);
+    draw_text(dc, L"性能与 DLC", tr, g_fontTitle, C_TEXT,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    RECT dr = VR(246, 158, 780, 26);
+    draw_text(dc, L"预设和 DLC 开关会写入游戏配置，下次启动游戏时生效。",
+              dr, g_fontSmall, C_MUTED, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    RECT dl = VR(246, 206, 220, 40);
+    draw_text(dc, L"DLC 总开关", dl, g_fontSection, C_TEXT,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_button(dc, L.dlcToggle,
+                g_dlcFileCount == 0 ? L"未找到可关闭 DLC"
+                        : (g_dlcAllDisabled ? L"启用全部可关闭 DLC" : L"关闭全部可关闭 DLC"),
+                g_fontButton, FALSE, FALSE,
+                g_pressedId == HIT_DLC_TOGGLE, g_dlcAllDisabled);
+
+    wchar_t dlcStatus[256];
+    if (g_dlcFileCount == 0) {
+        wcsncpy(dlcStatus, L"没有发现 dlc/*.dlc 元数据文件。", ARRAY_LEN(dlcStatus) - 1);
+    } else {
+        _snwprintf(dlcStatus, ARRAY_LEN(dlcStatus),
+                   L"当前已关闭 %d / %d 个可关闭 DLC；integrated_dlc 内容不受此开关影响。",
+                   g_dlcDisabledCount, g_dlcFileCount);
+    }
+    dlcStatus[ARRAY_LEN(dlcStatus) - 1] = 0;
+    RECT dsr = VR(246, 262, 780, 28);
+    draw_text(dc, dlcStatus, dsr, g_fontBody, C_MUTED,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+    RECT dh = VR(246, 296, 780, 54);
+    draw_text(dc, L"切换后需重新启动游戏才会生效；只会处理游戏 dlc 目录下带 .dlc 元数据的项目。",
+              dh, g_fontSmall, C_MUTED, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
+    RECT ul = VR(246, 364, 240, 40);
+    draw_text(dc, L"超低性能模式", ul, g_fontSection, C_TEXT,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_button(dc, L.ultra,
+                g_cfg.ultraLow ? L"关闭超低模式" : L"开启（45 FPS）",
+                g_fontButton, FALSE, FALSE,
+                g_pressedId == HIT_ULTRA, g_cfg.ultraLow);
+
+    RECT uh = VR(246, 418, 780, 92);
+    draw_text(dc, L"开启后关闭所有地图绘制项，仅保留河流和天气；分辨率、界面缩放和贴图清晰度不变；DXVK 帧率上限 45。\n注意：地图会几乎全部变黑，仅适合性能测试或应急。关闭后会恢复开启前的绘制设置。",
+              uh, g_fontSmall, C_MUTED, DT_LEFT | DT_TOP | DT_WORDBREAK);
+
     draw_button(dc, L.back, L"返回", g_fontButton, FALSE, FALSE,
                 g_pressedId == HIT_BACK, FALSE);
     draw_button(dc, L.exitp, L"退出启动器", g_fontButton, FALSE, FALSE,
@@ -1658,7 +1905,8 @@ static void paint_all(HDC dc)
 {
     RECT full = { 0, 0, g_winW, g_winH };
     fill_rect(dc, full, C_BG);
-    if (g_view == VIEW_SETTINGS) draw_settings_view(dc);
+    if (g_view == VIEW_PERF) draw_perf_view(dc);
+    else if (g_view == VIEW_SETTINGS) draw_settings_view(dc);
     else draw_mods_view(dc);
 }
 
@@ -1688,6 +1936,14 @@ static int hit_button(POINT pt)
         if (PtInRect(&L.scale[1], pt)) return HIT_SCALE_125;
         if (PtInRect(&L.scale[2], pt)) return HIT_SCALE_150;
         if (PtInRect(&L.lowmem, pt)) return HIT_LOWMEM;
+        if (PtInRect(&L.more, pt)) return HIT_MORE;
+        return HIT_NONE;
+    }
+    if (g_view == VIEW_PERF) {
+        if (PtInRect(&L.back, pt)) return HIT_BACK;
+        if (PtInRect(&L.exitp, pt)) return HIT_EXIT;
+        if (PtInRect(&L.dlcToggle, pt)) return HIT_DLC_TOGGLE;
+        if (PtInRect(&L.ultra, pt)) return HIT_ULTRA;
         return HIT_NONE;
     }
     if (PtInRect(&L.headerExit, pt)) return HIT_HEADER_EXIT;
@@ -1755,6 +2011,37 @@ static void set_low_memory(int on)
     on = on ? 1 : 0;
     if (g_cfg.lowMemory == on) return;
     g_cfg.lowMemory = on;
+    config_save();
+    apply_game_config();
+    InvalidateRect(g_hwnd, NULL, FALSE);
+}
+
+static void backup_settings_before_ultra(void)
+{
+    if (GetFileAttributesW(g_ultraBackupPath) != INVALID_FILE_ATTRIBUTES) return;
+    if (GetFileAttributesW(g_settingsPath) == INVALID_FILE_ATTRIBUTES) return;
+    CopyFileW(g_settingsPath, g_ultraBackupPath, FALSE);
+}
+
+static void restore_settings_after_ultra(void)
+{
+    if (GetFileAttributesW(g_ultraBackupPath) == INVALID_FILE_ATTRIBUTES) return;
+    if (CopyFileW(g_ultraBackupPath, g_settingsPath, FALSE)) {
+        DeleteFileW(g_ultraBackupPath);
+    }
+}
+
+static void set_ultra_low(int on)
+{
+    on = on ? 1 : 0;
+    if (g_cfg.ultraLow == on) return;
+    if (on) {
+        backup_settings_before_ultra();
+        g_cfg.ultraLow = 1;
+    } else {
+        restore_settings_after_ultra();
+        g_cfg.ultraLow = 0;
+    }
     config_save();
     apply_game_config();
     InvalidateRect(g_hwnd, NULL, FALSE);
@@ -1836,8 +2123,40 @@ static void launch_game(void)
     memset(&si, 0, sizeof(si));
     memset(&pi, 0, sizeof(pi));
     si.cb = sizeof(si);
-    if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, g_cfg.gameDir, &si, &pi)) {
-        DWORD err = GetLastError();
+
+    /* DXVK 2.4.1 supports dxgi.maxFrameRate.  Use a temporary launcher-side
+     * config only for this process so the normal game configuration is not
+     * overwritten, and restore any pre-existing DXVK_CONFIG_FILE afterwards. */
+    BOOL ultraFps = FALSE;
+    wchar_t *savedDxvkFile = NULL;
+    if (g_cfg.ultraLow) {
+        const char *fpsConfig = "dxgi.maxFrameRate = 45\r\n";
+        if (write_file_atomic(g_ultraDxvkPath, fpsConfig, (DWORD)strlen(fpsConfig))) {
+            DWORD need = GetEnvironmentVariableW(L"DXVK_CONFIG_FILE", NULL, 0);
+            if (need > 0) {
+                savedDxvkFile = (wchar_t *)xmalloc((size_t)need * sizeof(wchar_t));
+                if (GetEnvironmentVariableW(L"DXVK_CONFIG_FILE", savedDxvkFile, need) == 0) {
+                    free(savedDxvkFile);
+                    savedDxvkFile = NULL;
+                }
+            }
+            if (SetEnvironmentVariableW(L"DXVK_CONFIG_FILE", g_ultraDxvkPath)) {
+                ultraFps = TRUE;
+            } else {
+                free(savedDxvkFile);
+                savedDxvkFile = NULL;
+            }
+        }
+    }
+
+    BOOL created = CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL,
+                                  g_cfg.gameDir, &si, &pi);
+    DWORD err = created ? 0 : GetLastError();
+    if (ultraFps) {
+        SetEnvironmentVariableW(L"DXVK_CONFIG_FILE", savedDxvkFile);
+        free(savedDxvkFile);
+    }
+    if (!created) {
         wchar_t msg[PATH_CAP];
         _snwprintf(msg, ARRAY_LEN(msg), L"无法启动 hoi4.exe（错误 %lu）。", (unsigned long)err);
         msg[ARRAY_LEN(msg) - 1] = 0;
@@ -1867,7 +2186,22 @@ static void on_button(int id)
         PostMessageW(g_hwnd, WM_CLOSE, 0, 0);
         break;
     case HIT_BACK:
-        g_view = VIEW_MODS;
+        g_view = (g_view == VIEW_PERF) ? VIEW_SETTINGS : VIEW_MODS;
+        g_pressedId = 0;
+        InvalidateRect(g_hwnd, NULL, FALSE);
+        break;
+    case HIT_MORE:
+        g_view = VIEW_PERF;
+        g_pressedId = 0;
+        InvalidateRect(g_hwnd, NULL, FALSE);
+        break;
+    case HIT_DLC_TOGGLE:
+        toggle_all_dlc();
+        g_pressedId = 0;
+        InvalidateRect(g_hwnd, NULL, FALSE);
+        break;
+    case HIT_ULTRA:
+        set_ultra_low(!g_cfg.ultraLow);
         g_pressedId = 0;
         InvalidateRect(g_hwnd, NULL, FALSE);
         break;
@@ -2170,6 +2504,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrev, LPWSTR cmdLine, int sh
     load_font();
     config_load();
     scan_mods();
+    dlc_scan();
     if (!g_configExists) {
         config_import_enabled_from_dlc();
         config_save();

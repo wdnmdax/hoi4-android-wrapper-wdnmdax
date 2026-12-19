@@ -31,6 +31,18 @@ detected automatically yet. If the game is not found, set `GameDir` as above.
 The low-memory mode is on by default in the current build. It can be toggled
 from the launcher settings; the PC example sets `LowMemory=0`.
 
+Settings → Performance & DLC also contains:
+
+- **DLC master switch**: disables or re-enables all DLCs that have a `.dlc`
+  metadata file under the game's `dlc/` directory by rewriting
+  `dlc_load.json`. Integrated DLCs without such metadata cannot be controlled
+  this way. A game restart is required after switching.
+- **Ultra-low profile**: disables every map draw option except rivers and
+  weather, keeps resolution, GUI scale and texture quality unchanged, and sets
+  a 45 FPS cap through the DXVK configuration. The map becomes almost entirely
+  black, so this mode is only meant for testing or emergency performance.
+  Turning it off restores the settings from before it was enabled.
+
 ## Build
 
 ```bash

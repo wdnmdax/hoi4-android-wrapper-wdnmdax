@@ -9,7 +9,8 @@ Source-only project for running a **legally owned copy** of *Hearts of Iron IV* 
 - `android/` — Winlator Android app source with the HOI4 integration:
   - embedded-base setup and first-launch extraction;
   - DLC pack import;
-  - MOD import and launcher integration;
+  - transactional MOD import with progress, preflight validation, automatic rollback and cleanup after an interrupted import;
+  - launcher integration;
   - diagnostic log export.
 - `launcher/` — lightweight native Win32 mod manager/launcher:
   - `hoi4launcher.c`, prebuilt `hoi4launcher.exe`, bundled Chinese font, example config.
@@ -54,7 +55,7 @@ The launcher needs `wqy-microhei.ttc` beside the executable. See `launcher/READM
 
 - Stock Winlator does not run HOI4 out of the box; this fork adds the HOI4-specific setup, memory settings, touch controls and packaging workflows.
 - The prebuilt launcher is the current Windows/Wine build. On a normal PC it can run, but automatic Steam game-directory detection is not implemented yet; set `GameDir` in `launcher.ini` (see the example) if the game is not in a default path.
-- The launcher's low-memory profile was added for 12GB Android devices; on PC it can be toggled in the launcher settings.
+- The launcher's low-memory profile was added for 12GB Android devices; on PC it can be toggled in the launcher settings. Settings → Performance & DLC also provides a bulk DLC enable/disable switch and an ultra-low profile (all map draw options except rivers/weather disabled, DXVK frame cap set to 45, resolution/GUI/texture quality unchanged).
 - This repository is source-only. No APK is provided because the APK must contain the game data, which cannot be redistributed here.
 
 ## Credits
